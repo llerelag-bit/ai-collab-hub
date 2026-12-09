@@ -12,3 +12,8 @@ debates/*.tmp
 !debates/.gitkeep
 .vscode/
 .idea/
+# Hub : base locale, dépendances et interface compilée
+hub/data/
+hub/frontend/node_modules/
+hub/frontend/dist/
+*.tsbuildinfo

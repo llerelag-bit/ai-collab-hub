@@ -1,6 +1,7 @@
 from .base import (
     BillingSafetyError,
     Provider,
+    ProviderCancelledError,
     ProviderError,
     ProviderTimeoutError,
     Reply,
@@ -16,6 +17,7 @@ __all__ = [
     "CodexCLIProvider",
     "MockProvider",
     "Provider",
+    "ProviderCancelledError",
     "ProviderError",
     "ProviderTimeoutError",
     "Reply",

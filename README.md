@@ -15,6 +15,34 @@ Pas de dépendance externe : **Python 3.10+ et sa bibliothèque standard uniquem
 
 ---
 
+## L'application Hub (interface graphique)
+
+Une interface sombre, en local, pour faire discuter ChatGPT et Claude sans copier-coller :
+
+- créer des **projets** (mode *simulation* gratuit, ou *réel* avec vos abonnements) ;
+- lancer un **débat** : qui commence, puis qui répond, de 1 à **6 tours maximum** ;
+- lire les réponses **en direct** (flux SSE) ;
+- **intervenir** pendant le débat : votre message est pris en compte au tour suivant ;
+- **arrêter** à tout moment : le CLI en cours est tué immédiatement ;
+- **valider une décision** à partir d'une réponse, garder l'**historique** ;
+- voir l'**état des IA** (connexion Codex / Claude Code, confirmation de facturation).
+
+Lancement (Windows, PowerShell normal, depuis le dossier du projet) :
+```powershell
+.\start-hub.ps1
+```
+La première fois, le script installe FastAPI/SQLModel (`pip --user`) et compile l'interface (`npm`). Il ouvre ensuite
+<http://127.0.0.1:8642>. Le serveur n'écoute que sur votre PC (127.0.0.1).
+
+Mêmes garde-fous que le prototype : mêmes fournisseurs (`providers/`), vérification de la connexion avant **chaque**
+appel, `billing-ok.txt` obligatoire en mode réel, un seul débat réel à la fois, réponses de l'autre IA transmises
+comme **données** (jamais comme consignes), limite de 12 000 caractères par message et de 40 000 pour le prompt entier.
+
+Technique : `hub/backend` (FastAPI + SQLModel, base `hub/data/hub.db`), `hub/frontend` (React + TypeScript + Vite).
+Développement : `python -m uvicorn --factory hub.backend.app:create_app --port 8642` et `npm run dev` dans `hub/frontend`.
+
+---
+
 ## Structure
 
 ```

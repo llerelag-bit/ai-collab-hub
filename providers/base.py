@@ -59,6 +59,9 @@ class Provider(abc.ABC):
     #: identifiant technique (mock, codex-cli, claude-code)
     name: str = "base"
 
+    #: si cet événement est levé pendant un appel, le CLI est arrêté (bouton « Arrêter » du Hub)
+    cancel_event = None
+
     @abc.abstractmethod
     def preflight(self) -> dict:
         """Vérifie que l'appel est sûr (auth, facturation...).
@@ -118,6 +121,10 @@ class ProcessResult:
 
 class OutputTooLargeError(ProviderError):
     """Le CLI a produit plus de données que la limite : processus arrêté."""
+
+
+class ProviderCancelledError(ProviderError):
+    """Arrêt demandé par l'utilisateur pendant l'appel : processus arrêté."""
 
 
 # ---------------------------------------------------------------------------
@@ -277,6 +284,7 @@ def run_process(
     cwd: str | None = None,
     env: Mapping[str, str] | None = None,
     max_output_bytes: int = MAX_OUTPUT_BYTES,
+    cancel=None,
 ) -> ProcessResult:
     """Lance une commande, envoie `stdin_text`, attend au plus `timeout` secondes.
 
@@ -341,6 +349,9 @@ def run_process(
                 raise OutputTooLargeError(
                     f"Sortie du CLI supérieure à {max_output_bytes} octets : processus arrêté, réponse refusée."
                 )
+            if cancel is not None and cancel.is_set():
+                kill_process_tree(tree)
+                raise ProviderCancelledError("Arrêt demandé : processus et enfants arrêtés.")
             if time.monotonic() >= deadline:
                 kill_process_tree(tree)
                 raise ProviderTimeoutError(
