@@ -132,6 +132,16 @@ class RunProcessTest(unittest.TestCase):
         with self.assertRaises(OutputTooLargeError):
             run_process([sys.executable, "-c", code], timeout=60, max_output_bytes=200_000)
 
+    def test_cancel_event_kills_running_process(self):
+        import threading
+        from providers.base import ProviderCancelledError
+        cancel = threading.Event()
+        threading.Timer(0.5, cancel.set).start()
+        t0 = time.monotonic()
+        with self.assertRaises(ProviderCancelledError):
+            run_process([sys.executable, "-c", "import time; time.sleep(60)"], timeout=60, cancel=cancel)
+        self.assertLess(time.monotonic() - t0, 10)
+
     def test_small_output_unchanged(self):
         res = run_process([sys.executable, "-c", "import sys; print('ok'); print('err', file=sys.stderr); sys.exit(3)"],
                           timeout=30)

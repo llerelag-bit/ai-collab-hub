@@ -219,6 +219,7 @@ class ClaudeCodeProvider(Provider):
                 stdin_text=prompt,
                 timeout=self.timeout,
                 cwd=work,
+                cancel=self.cancel_event,
             )
         if res.returncode != 0 and '"type":"result"' not in res.stdout.replace(" ", ""):
             raise ProviderError(

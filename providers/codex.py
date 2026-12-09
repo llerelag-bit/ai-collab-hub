@@ -255,6 +255,7 @@ class CodexCLIProvider(Provider):
                 stdin_text=full_prompt,
                 timeout=self.timeout,
                 cwd=work,
+                cancel=self.cancel_event,
             )
         # Un code de retour non nul est TOUJOURS un échec, même si la sortie
         # contient turn.completed.

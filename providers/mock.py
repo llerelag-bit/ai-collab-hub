@@ -5,7 +5,7 @@ Sert aux tests et à vérifier l'orchestration du débat.
 
 from __future__ import annotations
 
-from .base import Provider, Reply
+from .base import Provider, ProviderCancelledError, Reply
 
 
 class MockProvider(Provider):
@@ -19,6 +19,8 @@ class MockProvider(Provider):
         return {"provider": self.name, "label": self.label, "billing": "aucune (simulation)"}
 
     def generate(self, system_prompt: str, prompt: str) -> Reply:
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise ProviderCancelledError("Arrêt demandé.")
         self.calls.append({"system_prompt": system_prompt, "prompt": prompt})
         n = len(self.calls)
         text = (
