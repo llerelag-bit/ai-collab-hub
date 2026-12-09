@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.env.*
+# Historiques de débats (peuvent être longs ; à versionner seulement si voulu)
+debates/*.json
+debates/*.tmp
+!debates/.gitkeep
+.vscode/
+.idea/
