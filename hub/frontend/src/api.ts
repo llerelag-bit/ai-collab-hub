@@ -42,6 +42,8 @@ export const api = {
   projects: () => call<Project[]>("GET", "/api/projects"),
   createProject: (name: string, mode: "mock" | "real") => call<Project>("POST", "/api/projects", { name, mode }),
   project: (id: number) => call<ProjectDetail>("GET", `/api/projects/${id}`),
+  deleteProject: (id: number) => call<{ ok: boolean }>("DELETE", `/api/projects/${id}`),
+  exportUrl: (id: number) => `/api/projects/${id}/export.md`,
   send: (id: number, content: string) => call<Message>("POST", `/api/projects/${id}/messages`, { content }),
   startDebate: (id: number, question: string, agent_a: Agent, agent_b: Agent, max_turns: number) =>
     call<Debate>("POST", `/api/projects/${id}/debates`, { question, agent_a, agent_b, max_turns }),

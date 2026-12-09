@@ -13,7 +13,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
@@ -124,6 +124,46 @@ def create_app(db_path: str = DEFAULT_DB_PATH, provider_factory=None, billing_fi
                 "decisions": [d.model_dump() for d in s.exec(
                     select(Decision).where(Decision.project_id == project_id).order_by(Decision.id)).all()],
             }
+
+    @app.delete("/api/projects/{project_id}")
+    def delete_project(project_id: int):
+        with Session(engine) as s:
+            p = get_project(s, project_id)
+            if s.exec(select(Debate).where(Debate.project_id == project_id,
+                                           Debate.status.in_(("running", "stopping")))).first():
+                raise HTTPException(409, "Arrête d'abord le débat en cours.")
+            for model in (Decision, Message, Debate):
+                for row in s.exec(select(model).where(model.project_id == project_id)).all():
+                    s.delete(row)
+                s.flush()
+            s.delete(p)
+            s.commit()
+            return {"ok": True}
+
+    @app.get("/api/projects/{project_id}/export.md")
+    def export_markdown(project_id: int):
+        names = {"user": "lerelag", "system": "Hub", **AGENTS}
+        with Session(engine) as s:
+            p = get_project(s, project_id)
+            msgs = s.exec(select(Message).where(Message.project_id == project_id).order_by(Message.id)).all()
+            decisions = s.exec(select(Decision).where(Decision.project_id == project_id).order_by(Decision.id)).all()
+        lines = [f"# {p.name}", "", f"_Mode : {'réel' if p.mode == 'real' else 'simulation'} · exporté depuis ai-collab-hub_", ""]
+        if decisions:
+            lines += ["## Décisions validées", ""] + [f"- {d.content.strip()}" for d in decisions] + [""]
+        lines += ["## Conversation", ""]
+        current_debate = None
+        for m in msgs:
+            if m.debate_id != current_debate and m.debate_id is not None:
+                current_debate = m.debate_id
+                lines += ["---", ""]
+            if m.author == "system":
+                lines += [f"> _{m.content}_", ""]
+                continue
+            turn = f" — tour {m.turn}" if m.turn else ""
+            lines += [f"### {names.get(m.author, m.author)}{turn}", "", m.content.strip(), ""]
+        safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in p.name)[:60] or "projet"
+        return Response("\n".join(lines), media_type="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{safe}.md"'})
 
     # -- messages (intervention de l'utilisateur) ---------------------------
     @app.post("/api/projects/{project_id}/messages", status_code=201)

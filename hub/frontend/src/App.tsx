@@ -1,5 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { api, Agent, Debate, Decision, Message, Project, Status } from "./api";
+
+const EXAMPLES = [
+  "Quelle architecture choisir pour une appli web de prise de notes collaborative, avec un budget de 0 € ?",
+  "Comment organiser 3 mois d'apprentissage pour devenir développeur React junior ?",
+  "Quels sont les risques d'une app qui fait dialoguer deux IA, et comment les limiter ?",
+];
+
+function useNow(active: boolean) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [active]);
+  return now;
+}
 
 const NAMES: Record<string, string> = { chatgpt: "ChatGPT", claude: "Claude", user: "Toi", system: "Hub" };
 const STATUS_LABEL: Record<Debate["status"], string> = {
@@ -54,7 +72,11 @@ export default function App() {
       <main className="main">
         {error && <div className="toast" onClick={() => setError(null)}>{error}<span>×</span></div>}
         {current ? (
-          <ProjectView key={current} projectId={current} status={status} onError={setError} />
+          <ProjectView key={current} projectId={current} status={status} onError={setError}
+            onDeleted={async () => {
+              const list = await refreshProjects();
+              setCurrent(list.length ? list[0].id : null);
+            }} />
         ) : (
           <div className="empty">
             <h1>ai-collab-hub</h1>
@@ -135,8 +157,11 @@ function Sidebar(props: {
 
 /* ------------------------------------------------------------------ vue projet */
 
-function ProjectView({ projectId, status, onError }: { projectId: number; status: Status | null; onError: (e: string) => void }) {
+function ProjectView({ projectId, status, onError, onDeleted }: {
+  projectId: number; status: Status | null; onError: (e: string) => void; onDeleted: () => void;
+}) {
   const [project, setProject] = useState<Project | null>(null);
+  const [seed, setSeed] = useState<{ text: string; n: number }>({ text: "", n: 0 });
   const [messages, setMessages] = useState<Message[]>([]);
   const [debates, setDebates] = useState<Debate[]>([]);
   const [decisions, setDecisions] = useState<Decision[]>([]);
@@ -176,8 +201,13 @@ function ProjectView({ projectId, status, onError }: { projectId: number; status
     const done = messages.filter((m) => m.debate_id === active.id && (m.author === "chatgpt" || m.author === "claude")).length;
     if (done >= active.max_turns) return null;
     const turn = done + 1;
-    return { agent: turn % 2 === 1 ? active.agent_a : active.agent_b, turn, max: active.max_turns };
+    const last = messages.filter((m) => m.debate_id === active.id).at(-1);
+    return {
+      agent: turn % 2 === 1 ? active.agent_a : active.agent_b, turn, max: active.max_turns,
+      since: last ? new Date(last.created_at).getTime() : Date.now(),
+    };
   }, [active, messages]);
+  const now = useNow(!!waitingFor);
 
   if (!project) return <div className="empty"><p className="muted">Chargement…</p></div>;
 
@@ -190,13 +220,26 @@ function ProjectView({ projectId, status, onError }: { projectId: number; status
           <h2>{project.name}</h2>
           <span className={"tag " + project.mode}>{project.mode === "real" ? "réel : utilise tes abonnements" : "simulation : aucune IA appelée"}</span>
         </div>
-        {active && (
-          <div className="live">
-            <span className="pulse" /> Débat {STATUS_LABEL[active.status]}
-            <button className="danger" disabled={active.status === "stopping"}
-              onClick={() => api.stopDebate(active.id).catch((e) => onError(e.message))}>Arrêter</button>
-          </div>
-        )}
+        <div className="head-actions">
+          {active ? (
+            <div className="live">
+              <span className="pulse" /> Débat {STATUS_LABEL[active.status]}
+              <button className="danger" disabled={active.status === "stopping"}
+                onClick={() => api.stopDebate(active.id).catch((e) => onError(e.message))}>Arrêter</button>
+            </div>
+          ) : (
+            <>
+              <a className={"button ghost small" + (messages.length ? "" : " disabled")} href={api.exportUrl(projectId)}
+                download title="Télécharger toute la conversation en Markdown">Exporter</a>
+              <button className="ghost small" title="Supprimer ce projet et son historique"
+                onClick={() => {
+                  if (confirm(`Supprimer « ${project.name} » et tout son historique ? C'est définitif.`)) {
+                    api.deleteProject(projectId).then(onDeleted).catch((e) => onError(e.message));
+                  }
+                }}>Supprimer</button>
+            </>
+          )}
+        </div>
       </header>
 
       <div className="columns">
@@ -205,6 +248,11 @@ function ProjectView({ projectId, status, onError }: { projectId: number; status
             <div className="empty small-empty">
               <p>Pose une question en bas et lance le débat.</p>
               <p className="muted small">Les IA se répondent à tour de rôle (6 tours maximum). Tu peux intervenir à tout moment.</p>
+              <div className="examples">
+                {EXAMPLES.map((q) => (
+                  <button key={q} className="example" onClick={() => setSeed((s) => ({ text: q, n: s.n + 1 }))}>{q}</button>
+                ))}
+              </div>
             </div>
           )}
           {messages.map((m) => (
@@ -215,7 +263,8 @@ function ProjectView({ projectId, status, onError }: { projectId: number; status
           {waitingFor && (
             <div className={"bubble typing " + waitingFor.agent}>
               <div className="bubble-head"><span className={"agent-name " + waitingFor.agent}>{NAMES[waitingFor.agent]}</span>
-                <span className="muted small">tour {waitingFor.turn}/{waitingFor.max}</span></div>
+                <span className="muted small">tour {waitingFor.turn}/{waitingFor.max}</span>
+                <span className="muted small">réfléchit depuis {Math.max(0, Math.round((now - waitingFor.since) / 1000))} s</span></div>
               <div className="dots"><span /><span /><span /></div>
             </div>
           )}
@@ -245,7 +294,7 @@ function ProjectView({ projectId, status, onError }: { projectId: number; status
       </div>
 
       <Composer projectId={projectId} active={active} realReady={project.mode === "mock" || !!status?.real_ready}
-        status={status} onError={onError} />
+        status={status} onError={onError} seed={seed} />
     </div>
   );
 }
@@ -260,7 +309,16 @@ function MessageBubble({ m, decided, onDecide }: { m: Message; decided: boolean;
         {m.duration_s != null && <span className="muted small">{m.duration_s} s</span>}
         <span className="muted small">{time(m.created_at)}</span>
       </div>
-      <div className="bubble-body">{m.content}</div>
+      {m.author === "user" ? (
+        <div className="bubble-body plain">{m.content}</div>
+      ) : (
+        <div className="bubble-body md">
+          <ReactMarkdown remarkPlugins={[remarkGfm]}
+            components={{ a: ({ node: _n, ...props }) => <a {...props} target="_blank" rel="noreferrer noopener" /> }}>
+            {m.content}
+          </ReactMarkdown>
+        </div>
+      )}
       {(m.author === "chatgpt" || m.author === "claude") && (
         <div className="bubble-foot">
           <button className="ghost small" disabled={decided} onClick={onDecide}>{decided ? "✓ Validé" : "Valider comme décision"}</button>
@@ -273,10 +331,12 @@ function MessageBubble({ m, decided, onDecide }: { m: Message; decided: boolean;
 
 /* ------------------------------------------------------------------ zone de saisie */
 
-function Composer({ projectId, active, realReady, status, onError }: {
+function Composer({ projectId, active, realReady, status, onError, seed }: {
   projectId: number; active?: Debate; realReady: boolean; status: Status | null; onError: (e: string) => void;
+  seed: { text: string; n: number };
 }) {
   const [text, setText] = useState("");
+  useEffect(() => { if (seed.n) setText(seed.text); }, [seed]);
   const [agentA, setAgentA] = useState<Agent>("chatgpt");
   const [agentB, setAgentB] = useState<Agent>("claude");
   const [turns, setTurns] = useState(4);

@@ -163,6 +163,25 @@ class HubApiTest(unittest.TestCase):
         self.assertEqual(self.client.delete(f"/api/decisions/{r.json()['id']}").status_code, 200)
         self.assertEqual(self.detail(pid)["decisions"], [])
 
+    def test_export_and_delete_project(self):
+        pid = self.project()
+        d = self.client.post(f"/api/projects/{pid}/debates", json={"question": "Sujet à exporter", "max_turns": 2}).json()
+        self.wait_done(d["id"])
+        r = self.client.get(f"/api/projects/{pid}/export.md")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("Sujet à exporter", r.text)
+        self.assertIn("### Claude — tour 2", r.text)
+        self.assertEqual(self.client.delete(f"/api/projects/{pid}").status_code, 200)
+        self.assertEqual(self.client.get(f"/api/projects/{pid}").status_code, 404)
+
+    def test_cannot_delete_project_with_running_debate(self):
+        self.delay = 5
+        pid = self.project()
+        d = self.client.post(f"/api/projects/{pid}/debates", json={"question": "Q"}).json()
+        self.assertEqual(self.client.delete(f"/api/projects/{pid}").status_code, 409)
+        self.client.post(f"/api/debates/{d['id']}/stop")
+        self.wait_done(d["id"])
+
     def test_status_reports_billing_and_providers(self):
         s = self.client.get("/api/status").json()
         self.assertFalse(s["billing"]["ok"])
