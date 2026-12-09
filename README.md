@@ -9,7 +9,7 @@ en utilisant uniquement les abonnements **ChatGPT Plus** et **Claude Pro**, sans
 | 2 | Claude | critique et améliore |
 | 3 | ChatGPT | répond aux critiques et fait la synthèse |
 
-L'historique complet est enregistré dans `debates/debate-AAAAMMJJ-HHMMSS-<mode>.json`.
+L'historique complet est enregistré dans `debates/debate-AAAAMMJJ-HHMMSS-<mode>-<uuid>.json`.
 
 Pas de dépendance externe : **Python 3.10+ et sa bibliothèque standard uniquement**.
 
@@ -121,6 +121,22 @@ Pour en supprimer une définitivement (exemple) puis rouvrir PowerShell :
 ```powershell
 [Environment]::SetEnvironmentVariable("OPENAI_API_KEY", $null, "User")
 ```
+
+### Étape 6 bis — Confirmer vous-même les réglages de facturation
+
+Avant tout débat réel, vérifiez **vous-même** dans vos comptes :
+
+- [ ] claude.ai → réglages d'utilisation/facturation : l'usage supplémentaire payant (« extra usage ») est **désactivé** ;
+- [ ] ChatGPT / Codex : aucun crédit Codex acheté, aucune **recharge automatique** active.
+
+Puis créez le fichier `billing-ok.txt` à la racine du projet, avec une phrase datée, par exemple :
+```powershell
+Set-Content -Encoding utf8 billing-ok.txt "Vérifié le 2026-12-09 : extra usage désactivé, pas de crédits Codex."
+```
+Sans ce fichier (ou s'il est vide), `--mode real` refuse de démarrer et `--check` affiche `[REFUS] billing`.
+
+**Important :** ce fichier est une **confirmation manuelle**, pas une preuve technique. Le programme ne peut pas lire
+vos réglages de facturation ; il vérifie seulement que vous avez déclaré les avoir contrôlés. Le fichier est ignoré par git.
 
 ### Étape 7 — Récupérer le projet et lancer les tests
 

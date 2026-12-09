@@ -124,9 +124,130 @@ class MainCliTest(unittest.TestCase):
                 mock.patch.object(poc_debate, "make_providers", return_value=ok), \
                 mock.patch("builtins.input", return_value="non"), \
                 redirect_stdout(io.StringIO()):
-            code = poc_debate.main(["--mode", "real", "--out-dir", tmp])
+            code = poc_debate.main(["--mode", "real", "--out-dir", tmp,
+                                    "--billing-file", billing_file(tmp)])
         self.assertEqual(code, 1)
         self.assertEqual(ok["chatgpt"].calls, [])
+
+    def test_main_real_refused_without_billing_confirmation(self):
+        ok = {"chatgpt": MockProvider("ChatGPT"), "claude": MockProvider("Claude")}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(poc_debate, "make_providers", return_value=ok), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            out_dir = os.path.join(tmp, "debates")
+            code = poc_debate.main(["--mode", "real", "--yes", "--out-dir", out_dir,
+                                    "--billing-file", os.path.join(tmp, "absent.txt")])
+            with open(os.path.join(out_dir, os.listdir(out_dir)[0]), encoding="utf-8") as f:
+                data = json.load(f)
+        self.assertEqual(code, 2)
+        self.assertEqual(data["status"], "refused")
+        self.assertIn("Confirmation de facturation absente", data["error"])
+        self.assertEqual(ok["chatgpt"].calls, [])
+        self.assertEqual(ok["claude"].calls, [])
+
+    def test_main_real_runs_with_billing_confirmation(self):
+        ok = {"chatgpt": MockProvider("ChatGPT"), "claude": MockProvider("Claude")}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(poc_debate, "make_providers", return_value=ok), \
+                redirect_stdout(io.StringIO()):
+            out_dir = os.path.join(tmp, "debates")
+            code = poc_debate.main(["--mode", "real", "--yes", "--out-dir", out_dir,
+                                    "--billing-file", billing_file(tmp)])
+            with open(os.path.join(out_dir, os.listdir(out_dir)[0]), encoding="utf-8") as f:
+                data = json.load(f)
+        self.assertEqual(code, 0)
+        self.assertEqual(data["preflight"]["billing"]["billing_confirmation"], "manuelle")
+
+    def test_check_reports_missing_billing_confirmation(self):
+        ok = {"chatgpt": MockProvider("ChatGPT"), "claude": MockProvider("Claude")}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(poc_debate, "make_providers", return_value=ok), \
+                redirect_stdout(io.StringIO()) as out:
+            code = poc_debate.main(["--check", "--billing-file", os.path.join(tmp, "absent.txt")])
+        self.assertEqual(code, 2)
+        self.assertIn("[REFUS] billing", out.getvalue())
+
+    def test_empty_billing_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "billing-ok.txt")
+            open(path, "w").close()
+            with self.assertRaises(BillingSafetyError):
+                poc_debate.check_billing_confirmation(path)
+
+
+def billing_file(directory):
+    path = os.path.join(directory, "billing-ok.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("Vérifié le 2026-12-09 : usage supplémentaire désactivé.\n")
+    return path
+
+
+class CountingProvider(MockProvider):
+    """Compte les vérifications ; peut simuler une connexion qui expire."""
+
+    def __init__(self, label, expire_after_checks=None):
+        super().__init__(label)
+        self.checks = 0
+        self.expire_after_checks = expire_after_checks
+
+    def preflight(self):
+        self.checks += 1
+        if self.expire_after_checks is not None and self.checks > self.expire_after_checks:
+            raise BillingSafetyError("session expirée")
+        return super().preflight()
+
+
+class SafetyBetweenTurnsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_auth_rechecked_before_each_call(self):
+        providers = {"chatgpt": CountingProvider("ChatGPT"), "claude": CountingProvider("Claude")}
+        debate = Debate("Q", providers, self.tmp.name, "mock")
+        debate.preflight()
+        debate.run(echo=lambda *a: None)
+        # 1 vérification initiale + 1 avant chaque appel
+        self.assertEqual(providers["chatgpt"].checks, 1 + 2)
+        self.assertEqual(providers["claude"].checks, 1 + 1)
+        self.assertTrue(all("preflight_before_call" in t for t in debate.log["turns"]))
+
+    def test_auth_expired_mid_debate_stops_before_call(self):
+        providers = {"chatgpt": CountingProvider("ChatGPT"),
+                     "claude": CountingProvider("Claude", expire_after_checks=1)}
+        debate = Debate("Q", providers, self.tmp.name, "mock")
+        debate.preflight()
+        with self.assertRaises(BillingSafetyError):
+            debate.run(echo=lambda *a: None)
+        self.assertEqual(providers["claude"].calls, [])  # aucun prompt envoyé
+        with open(debate.path, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data["status"], "failed")
+        self.assertEqual(len(data["turns"]), 1)
+        self.assertIn("session expirée", data["error"])
+
+    def test_quota_reached_mid_debate_keeps_history(self):
+        class Quota(MockProvider):
+            def generate(self, s, p):
+                raise poc_debate.ProviderError("quota atteint")
+        providers = {"chatgpt": MockProvider("ChatGPT"), "claude": Quota("Claude")}
+        debate = Debate("Q", providers, self.tmp.name, "mock")
+        with self.assertRaises(poc_debate.ProviderError):
+            debate.run(echo=lambda *a: None)
+        with open(debate.path, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data["status"], "failed")
+        self.assertEqual(len(data["turns"]), 1)
+        self.assertIn("quota atteint", data["error"])
+
+    def test_debates_never_share_a_file(self):
+        providers = {"chatgpt": MockProvider("ChatGPT"), "claude": MockProvider("Claude")}
+        debates = [Debate("Q", providers, self.tmp.name, "mock") for _ in range(5)]
+        self.assertEqual(len({d.path for d in debates}), 5)
+        self.assertEqual(len({d.debate_id for d in debates}), 5)
+        for d in debates:
+            self.assertIn(d.debate_id, os.path.basename(d.path))
+            self.assertEqual(d.log["debate_id"], d.debate_id)
 
 
 if __name__ == "__main__":

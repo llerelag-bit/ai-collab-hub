@@ -18,6 +18,7 @@ import json
 import os
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -30,9 +31,35 @@ from providers import (
     ProviderError,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_TURNS = 3  # Limite dure : le débat ne peut pas dépasser 3 interventions.
 MAX_CHARS_PER_TURN_IN_PROMPT = 12_000  # évite des prompts démesurés
+
+PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Confirmation MANUELLE de l'utilisateur (voir README, étape 6 bis). Ce fichier
+# n'est PAS une preuve technique d'absence de facturation : il atteste
+# seulement que l'utilisateur a vérifié lui-même, dans ses comptes, que les
+# achats de crédits et l'usage supplémentaire payant sont désactivés. Il est
+# ignoré par git (propre à chaque PC).
+BILLING_CONFIRMATION_FILE = os.path.join(PROJECT_DIR, "billing-ok.txt")
+
+
+def check_billing_confirmation(path: str) -> dict:
+    """Refuse le mode réel tant que l'utilisateur n'a pas confirmé ses réglages de facturation."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            content = f.read().strip()
+    except OSError:
+        content = ""
+    if not content:
+        raise BillingSafetyError(
+            f"Confirmation de facturation absente ({os.path.basename(path)}). Vérifiez vous-même "
+            "que l'usage supplémentaire payant est désactivé sur claude.ai et qu'aucun crédit "
+            "Codex ni recharge automatique n'est actif, puis créez ce fichier (voir README, "
+            "étape 6 bis). C'est une confirmation manuelle, pas une preuve technique."
+        )
+    return {"billing_confirmation": "manuelle", "file": os.path.basename(path), "note": content[:200]}
 
 DEFAULT_QUESTION = (
     "Comment concevoir un générateur automatique de vidéos documentaires musicales "
@@ -98,12 +125,18 @@ class Debate:
         self.providers = providers
         self.out_dir = out_dir
         self.mode = mode
+        # Identifiant unique : deux débats lancés dans la même seconde ne se
+        # marchent pas dessus. Le fichier est réservé en création exclusive.
+        self.debate_id = str(uuid.uuid4())
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         os.makedirs(out_dir, exist_ok=True)
-        self.path = os.path.join(out_dir, f"debate-{stamp}-{mode}.json")
+        self.path = os.path.join(out_dir, f"debate-{stamp}-{mode}-{self.debate_id}.json")
+        with open(self.path, "x", encoding="utf-8"):
+            pass
         self.log: dict = {
             "schema_version": SCHEMA_VERSION,
             "project": "ai-collab-hub",
+            "debate_id": self.debate_id,
             "mode": mode,
             "question": question,
             "max_turns": MAX_TURNS,
@@ -135,6 +168,10 @@ class Debate:
                 provider = self.providers[spec.seat]
                 prompt = build_prompt(self.question, self.log["turns"], spec)
                 echo(f"\n>>> Tour {index}/{MAX_TURNS} : {spec.speaker} ({spec.role}) via {provider.name}...")
+                # Revérifie connexion et facturation juste avant CHAQUE appel :
+                # une session expirée ou une variable ajoutée en cours de route
+                # arrête le débat avant l'envoi du prompt.
+                recheck = provider.preflight()
                 started = now_iso()
                 t0 = time.monotonic()
                 reply = provider.generate(SYSTEM_PROMPT, prompt)
@@ -149,6 +186,7 @@ class Debate:
                     "prompt_chars": len(prompt),
                     "text": reply.text,
                     "meta": reply.meta,
+                    "preflight_before_call": recheck,
                 })
                 self.save()  # sauvegarde après chaque tour : rien n'est perdu en cas d'échec
                 echo(reply.text)
@@ -181,7 +219,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--yes", action="store_true", help="ne pas demander de confirmation (mode real)")
     p.add_argument("--question", default=DEFAULT_QUESTION)
     p.add_argument("--timeout", type=float, default=300, help="délai max par tour, en secondes")
-    p.add_argument("--out-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "debates"))
+    p.add_argument("--out-dir", default=os.path.join(PROJECT_DIR, "debates"))
+    p.add_argument("--billing-file", default=BILLING_CONFIRMATION_FILE,
+                   help="fichier de confirmation manuelle de la facturation (mode real)")
     p.add_argument("--codex-model", default=None, help="modèle Codex (défaut : celui du CLI)")
     p.add_argument("--claude-model", default=None, help="modèle Claude (défaut : celui du CLI)")
     return p.parse_args(argv)
@@ -201,6 +241,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         ok = True
+        try:
+            info = check_billing_confirmation(args.billing_file)
+            print(f"[OK]    {'billing':8} confirmation manuelle: {info}")
+        except BillingSafetyError as exc:
+            ok = False
+            print(f"[REFUS] {'billing':8} confirmation manuelle: {exc}")
         for seat, provider in providers.items():
             try:
                 info = provider.preflight()
@@ -213,6 +259,8 @@ def main(argv: list[str] | None = None) -> int:
 
     debate = Debate(args.question, providers, args.out_dir, mode)
     try:
+        if mode == "real":
+            debate.log["preflight"]["billing"] = check_billing_confirmation(args.billing_file)
         debate.preflight()
     except ProviderError as exc:
         debate.log["status"] = "refused"
