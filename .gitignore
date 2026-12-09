@@ -4,6 +4,8 @@ __pycache__/
 venv/
 .env
 .env.*
+# Confirmation manuelle de facturation : propre à chaque PC, jamais versionnée
+billing-ok.txt
 # Historiques de débats (peuvent être longs ; à versionner seulement si voulu)
 debates/*.json
 debates/*.tmp
