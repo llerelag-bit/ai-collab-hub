@@ -7,13 +7,20 @@ Options utilisées :
 - `-c approval_policy=never` : jamais de demande d'approbation interactive ;
 - `-c web_search=disabled` : pas de recherche web ;
 - `--ephemeral` : aucune session enregistrée ;
-- `--skip-git-repo-check` + `-C <dossier vide>` : exécution dans un dossier temporaire vide.
+- `--skip-git-repo-check` + `-C <dossier vide>` : exécution dans un dossier temporaire vide ;
+- `--ignore-rules` : aucune règle execpolicy utilisateur ou projet ;
+- `-c project_doc_max_bytes=0` : aucun AGENTS.md lu ;
+- `-c skills.bundled.enabled=false` : pas de skills système ;
+- `--disable <fonctionnalité>` (option officielle) : shell, navigateur,
+  ordinateur, images, plugins, applications, sous-agents... (DISABLED_FEATURES).
 
-Codex ne propose pas (à notre connaissance) d'option « aucun outil » : il
-pourrait tenter une commande en lecture seule. On l'interdit dans les
-consignes ET on audite le flux JSONL : tout élément autre qu'un message ou un
-raisonnement (commande, modification de fichier, appel MCP, recherche web)
-fait rejeter la réponse.
+Prévention AVANT l'appel : refus si un AGENTS.md global (CODEX_HOME) ou au-dessus
+du dossier de travail existe. Les identifiants ne sont jamais copiés : Codex
+garde son CODEX_HOME normal, seule sa configuration est ignorée.
+
+Audit APRÈS l'appel (en plus) : tout élément autre qu'un message ou un
+raisonnement, tout événement inconnu, toute ligne illisible ou tout code de
+retour non nul fait rejeter la réponse.
 """
 
 from __future__ import annotations
@@ -44,6 +51,81 @@ CODEX_FORBIDDEN_ENV = (
 # Types d'éléments autorisés dans le flux `codex exec --json`.
 ALLOWED_ITEM_TYPES = {"agent_message", "reasoning"}
 
+# Événements connus du flux JSONL. Tout autre type fait REFUSER la réponse
+# (politique : sortie inattendue = refus, jamais d'ignorance silencieuse).
+KNOWN_EVENT_TYPES = {
+    "thread.started",
+    "turn.started",
+    "turn.completed",
+    "turn.failed",
+    "item.started",
+    "item.updated",
+    "item.completed",
+    "error",
+}
+
+# Fonctionnalités Codex désactivées par l'option officielle `--disable` :
+# tout ce qui donne au modèle un outil (shell, navigateur, ordinateur,
+# images, plugins, applications, sous-agents...). Une fonctionnalité inconnue
+# fait échouer Codex, donc le débat est refusé plutôt que lancé sans garde-fou.
+DISABLED_FEATURES = (
+    "shell_tool",
+    "unified_exec",
+    "apps",
+    "plugins",
+    "remote_plugin",
+    "browser_use",
+    "browser_use_external",
+    "in_app_browser",
+    "computer_use",
+    "image_generation",
+    "view_image",
+    "multi_agent",
+    "hooks",
+    "tool_suggest",
+    "sleep_tool",
+    "goals",
+)
+
+# Fichiers d'instructions que Codex charge depuis CODEX_HOME même avec
+# --ignore-user-config : leur présence fait refuser le débat.
+GLOBAL_INSTRUCTION_FILES = ("AGENTS.md", "AGENTS.override.md")
+
+
+def codex_home(env=None) -> str:
+    env = os.environ if env is None else env
+    return env.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+
+
+def check_no_inherited_instructions(workdir: str | None = None, env=None) -> None:
+    """Refuse si des instructions AGENTS.md pourraient être héritées.
+
+    - globales : CODEX_HOME/AGENTS.md ou AGENTS.override.md ;
+    - projet : un AGENTS.md dans le dossier de travail ou l'un de ses parents.
+    (En plus, `project_doc_max_bytes=0` demande à Codex de n'en lire aucun.)
+    """
+    home = codex_home(env)
+    for name in GLOBAL_INSTRUCTION_FILES:
+        path = os.path.join(home, name)
+        if os.path.exists(path):
+            raise ToolViolationError(
+                f"Instructions Codex globales détectées ({path}) : elles seraient ajoutées au débat. "
+                "Renommez ce fichier puis relancez."
+            )
+    if workdir:
+        current = os.path.abspath(workdir)
+        while True:
+            for name in GLOBAL_INSTRUCTION_FILES:
+                path = os.path.join(current, name)
+                if os.path.exists(path):
+                    raise ToolViolationError(
+                        f"Fichier d'instructions {path} trouvé au-dessus du dossier de travail : refus."
+                    )
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
+
 
 def parse_login_status(output: str, returncode: int) -> dict:
     """Analyse `codex login status`. Seule une connexion ChatGPT est acceptée."""
@@ -69,15 +151,19 @@ def parse_jsonl(raw: str) -> Reply:
     usage: dict = {}
     thread_id = None
     completed = False
-    for line in raw.splitlines():
+    for number, line in enumerate(raw.splitlines(), start=1):
         line = line.strip()
-        if not line.startswith("{"):
+        if not line:
             continue
         try:
             ev = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+        except json.JSONDecodeError as exc:
+            raise ProviderError(f"Sortie de Codex illisible (ligne {number} : JSON invalide) : réponse refusée.") from exc
+        if not isinstance(ev, dict):
+            raise ProviderError(f"Sortie de Codex inattendue (ligne {number}) : réponse refusée.")
         etype = ev.get("type", "")
+        if etype not in KNOWN_EVENT_TYPES:
+            raise ProviderError(f"Événement Codex inconnu « {str(etype)[:60]} » : réponse refusée par précaution.")
         if etype == "thread.started":
             thread_id = ev.get("thread_id")
         elif etype.startswith("item."):
@@ -130,10 +216,15 @@ class CodexCLIProvider(Provider):
             "--skip-git-repo-check",
             "--ephemeral",
             "--ignore-user-config",
+            "--ignore-rules",
             "-c", "approval_policy=never",
             "-c", "web_search=disabled",
+            "-c", "project_doc_max_bytes=0",
+            "-c", "skills.bundled.enabled=false",
             "-C", workdir,
         ]
+        for feature in DISABLED_FEATURES:
+            cmd += ["--disable", feature]
         if self.model:
             cmd += ["--model", self.model]
         cmd.append("-")
@@ -141,6 +232,7 @@ class CodexCLIProvider(Provider):
 
     def preflight(self) -> dict:
         check_forbidden_env(CODEX_FORBIDDEN_ENV)
+        check_no_inherited_instructions(tempfile.gettempdir())
         exe = resolve_executable(self.executable)
         with tempfile.TemporaryDirectory(prefix="aich_codex_") as tmp:
             res = run_process([exe, "login", "status"], timeout=60, cwd=tmp)
@@ -157,12 +249,15 @@ class CodexCLIProvider(Provider):
         with tempfile.TemporaryDirectory(prefix="aich_codex_") as tmp:
             work = os.path.join(tmp, "work")
             os.makedirs(work)
+            check_no_inherited_instructions(work)
             res = run_process(
                 self.build_command(exe, work),
                 stdin_text=full_prompt,
                 timeout=self.timeout,
                 cwd=work,
             )
-        if res.returncode != 0 and "turn.completed" not in res.stdout:
+        # Un code de retour non nul est TOUJOURS un échec, même si la sortie
+        # contient turn.completed.
+        if res.returncode != 0:
             raise ProviderError(f"Codex a échoué (code {res.returncode}) : {res.stderr.strip()[:500]}")
         return parse_jsonl(res.stdout)
