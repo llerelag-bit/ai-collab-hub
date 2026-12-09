@@ -6,6 +6,7 @@ import unittest
 
 from providers.base import (
     BillingSafetyError,
+    OutputTooLargeError,
     ProviderError,
     ProviderTimeoutError,
     check_forbidden_env,
@@ -83,6 +84,60 @@ class RunProcessTest(unittest.TestCase):
                     break
                 time.sleep(0.1)
             self.assertFalse(pid_alive(child), "le processus enfant aurait dû être arrêté")
+
+    def test_children_killed_when_parent_already_exited(self):
+        """Le parent se termine normalement mais laisse un enfant actif (qui garde les tubes)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = os.path.join(tmp, "child.pid")
+            code = (
+                "import subprocess, sys\n"
+                "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+                f"open({pidfile!r}, 'w').write(str(c.pid))\n"
+                "print('parent fini')\n"
+            )
+            t0 = time.monotonic()
+            res = run_process([sys.executable, "-c", code], timeout=60)
+            self.assertLess(time.monotonic() - t0, 30)
+            self.assertEqual(res.returncode, 0)
+            self.assertIn("parent fini", res.stdout)
+            with open(pidfile) as f:
+                child = int(f.read())
+            for _ in range(50):
+                if not pid_alive(child):
+                    break
+                time.sleep(0.1)
+            self.assertFalse(pid_alive(child), "l'enfant resté seul aurait dû être arrêté")
+
+    def test_output_limit_enforced_while_reading(self):
+        for stream in ("stdout", "stderr"):
+            with self.subTest(stream=stream):
+                code = (
+                    "import sys, time\n"
+                    f"s = sys.{stream}.buffer\n"
+                    "for _ in range(10000):\n"
+                    "    s.write(b'x' * 65536); s.flush(); time.sleep(0.01)\n"
+                )
+                t0 = time.monotonic()
+                with self.assertRaises(OutputTooLargeError):
+                    run_process([sys.executable, "-c", code], timeout=60, max_output_bytes=200_000)
+                # arrêté tôt, sans attendre la fin (~100 s) ni le timeout
+                self.assertLess(time.monotonic() - t0, 30)
+
+    def test_output_limit_counts_stdout_and_stderr_together(self):
+        code = (
+            "import sys\n"
+            "sys.stdout.buffer.write(b'a' * 150_000); sys.stdout.flush()\n"
+            "sys.stderr.buffer.write(b'b' * 150_000); sys.stderr.flush()\n"
+        )
+        with self.assertRaises(OutputTooLargeError):
+            run_process([sys.executable, "-c", code], timeout=60, max_output_bytes=200_000)
+
+    def test_small_output_unchanged(self):
+        res = run_process([sys.executable, "-c", "import sys; print('ok'); print('err', file=sys.stderr); sys.exit(3)"],
+                          timeout=30)
+        self.assertEqual(res.returncode, 3)
+        self.assertEqual(res.stdout.strip(), "ok")
+        self.assertEqual(res.stderr.strip(), "err")
 
 
 if __name__ == "__main__":

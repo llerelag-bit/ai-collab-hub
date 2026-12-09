@@ -167,14 +167,21 @@ Options utiles : `--timeout 600` (délai par tour), `--question "..."`, `--codex
   utilisateur/projet (`--setting-sources ""`), `--safe-mode` (pas de CLAUDE.md, hooks, plugins, skills),
   `--disable-slash-commands`, `--no-session-persistence`, `--permission-mode dontAsk`. `--bare` n'est **pas** utilisé
   (il impose une clé API).
-- **Codex en lecture seule** : `--sandbox read-only`, `--ignore-user-config` (ignore vos MCP/profils), `approval_policy=never`,
-  `web_search=disabled`, `--ephemeral`.
+- **Codex en lecture seule et sans outils** : `--sandbox read-only`, `--ignore-user-config` (ignore vos MCP/profils/apps),
+  `--ignore-rules`, `approval_policy=never`, `web_search=disabled`, `project_doc_max_bytes=0` (aucun AGENTS.md),
+  `skills.bundled.enabled=false`, `--ephemeral`, et `--disable` (option officielle) pour le shell, le navigateur,
+  l'ordinateur, les images, les plugins, les apps et les sous-agents. Refus préalable si un `AGENTS.md` global
+  (dans `CODEX_HOME`) ou au-dessus du dossier de travail existe. Les identifiants ne sont **jamais copiés**.
+- **Sortie stricte** : ligne JSON illisible, événement inconnu ou code de retour non nul → réponse refusée.
+- **Taille de sortie limitée pendant la lecture** (stdout + stderr, 5 Mo) : au-delà, le processus est arrêté.
+- **Arrêt de tous les descendants** : sous Windows, chaque CLI tourne dans un « Job Object » ; même si le processus
+  principal est déjà terminé, ses enfants encore actifs sont arrêtés.
 - **Audit de chaque réponse** : la réponse est rejetée si Claude annonce des outils/MCP actifs, une clé API, de
   l'usage supplémentaire, ou tente un appel d'outil ; si Codex produit une commande, une modification de fichier,
   un appel MCP ou une recherche web.
 - **Prompts transmis par l'entrée standard**, jamais en argument (protection contre l'interprétation par `cmd.exe`).
 - **Dossier de travail temporaire vide** pour chaque appel. Ce n'est **pas** une isolation complète (pas de bac à sable système).
-- **Timeout** : arrêt du processus et de ses enfants (`taskkill /T /F` sous Windows).
+- **Timeout** : arrêt du processus et de ses enfants (Job Object sous Windows, `taskkill /T /F` en secours).
 - **Limite dure de 3 tours**, historique sauvegardé après chaque tour.
 - Le champ `notional_cost_usd` du journal Claude est un coût **théorique** calculé par le CLI ; il n'est pas facturé avec un abonnement.
 - Aucune tentative de contournement des quotas : si un quota est atteint, le débat s'arrête avec une erreur.
